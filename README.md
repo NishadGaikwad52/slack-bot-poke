@@ -29,10 +29,12 @@ npm run build
 npm start
 ```
 
-Required environment variable:
+Required environment variables:
 
 ```text
 SLACK_BOT_TOKEN=xoxb-...
+SLACK_SIGNING_SECRET=...
+POKE_API_KEY=...
 ```
 
 Optional variables:
@@ -53,6 +55,9 @@ Create a Slack app at [api.slack.com/apps](https://api.slack.com/apps), add a bo
 
 - `channels:history` — read messages in public channels the bot can access
 - `groups:history` — read messages in private channels the bot can access
+- `im:history` — receive relevant direct-message events
+- `mpim:history` — receive relevant group-DM events
+- `app_mentions:read` — receive `app_mention` events
 - `channels:read` — resolve/list public channel metadata when needed
 - `chat:write` — post messages and thread replies
 
@@ -64,7 +69,15 @@ For the Slack app manifest editor, this is the minimal manifest body:
   "features": { "bot_user": { "display_name": "Poke", "always_online": false } },
   "oauth_config": {
     "scopes": {
-      "bot": ["channels:history", "groups:history", "channels:read", "chat:write"]
+      "bot": [
+        "app_mentions:read",
+        "channels:history",
+        "groups:history",
+        "im:history",
+        "mpim:history",
+        "channels:read",
+        "chat:write"
+      ]
     }
   },
   "settings": {
@@ -78,6 +91,28 @@ Install or reinstall the app after changing scopes, then copy the `xoxb-...` Bot
 
 The server uses Slack channel IDs such as `C0123456789`, not channel names.
 
+### Slack Events API
+
+In the Slack app, open **Event Subscriptions**, enable events, and set the Request URL to:
+
+```text
+https://<your-render-service>.onrender.com/slack/events
+```
+
+Subscribe to these **Bot Events**:
+
+- `app_mention`
+- `message.channels`
+- `message.groups`
+- `message.im`
+- `message.mpim`
+
+Copy the app's **Signing Secret** from **Basic Information** into `SLACK_SIGNING_SECRET`. The webhook verifies Slack's HMAC signature, answers URL verification challenges, acknowledges event callbacks immediately, and processes valid events asynchronously. Bot-authored messages are ignored to prevent loops.
+
+### Poke Kitchen API
+
+Create a V2 API key in Poke Kitchen and set it as `POKE_API_KEY`. The webhook sends the incoming Slack context to Poke with the Cipher privacy prompt. Poke's inbound API acknowledges delivery rather than returning the generated assistant reply, so the prompt asks Poke to use the connected Slack MCP `send_slack_message` tool to post the final answer back into the original thread. The server posts a short processing acknowledgement through Slack while that happens.
+
 ## Render deployment
 
 This repository includes `render.yaml`. In Render, create a new Web Service from the repository and set:
@@ -85,7 +120,7 @@ This repository includes `render.yaml`. In Render, create a new Web Service from
 - Build command: `npm ci && npm run build`
 - Start command: `npm start`
 - Health check path: `/health`
-- Secret: `SLACK_BOT_TOKEN`
+- Secrets: `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `POKE_API_KEY`
 - Recommended secret: `MCP_AUTH_TOKEN`
 
 Render supplies `PORT`; the server also defaults to port 3000 for local use. After deployment, configure Poke with:

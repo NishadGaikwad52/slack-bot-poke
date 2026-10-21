@@ -8,6 +8,10 @@ services:
     envVars:
       - key: SLACK_BOT_TOKEN
         sync: false
+      - key: SLACK_SIGNING_SECRET
+        sync: false
+      - key: POKE_API_KEY
+        sync: false
       - key: SLACK_USER_ID
         sync: false
       - key: MCP_AUTH_TOKEN

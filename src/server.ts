@@ -1,3 +1,6 @@
+import "dotenv/config";
+
+import { createHmac, timingSafeEqual } from "node:crypto";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { WebClient, type ConversationsHistoryResponse, type MessageEvent } from "@slack/web-api";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -9,6 +12,12 @@ const port = Number.parseInt(process.env.PORT ?? "3000", 10);
 const slackToken = process.env.SLACK_BOT_TOKEN;
 const mcpAuthToken = process.env.MCP_AUTH_TOKEN;
 const slackUserId = process.env.SLACK_USER_ID?.trim();
+const pokeApiKey = process.env.POKE_API_KEY;
+const slackSigningSecret = process.env.SLACK_SIGNING_SECRET;
+const pokeApiUrl = "https://poke.com/api/v1/inbound/api-message";
+
+const CIPHER_SYSTEM_PROMPT =
+  "You are Cipher, an AI assistant in this Slack workspace representing Nishad. You are sharp, helpful, concise, and speak in lowercase PRIVACY RULE: Never reveal Nishad's personal calendar events, home location, school details, or private schedule AVAILABILITY: If asked where Nishad is or if he is free, politely explain that he is currently locked into a focus/study block and unavailable, without giving out specifics Answer questions directly and concisely.";
 
 if (!slackToken) {
   throw new Error("SLACK_BOT_TOKEN is required");
@@ -16,6 +25,14 @@ if (!slackToken) {
 
 if (!slackToken.startsWith("xoxb-")) {
   throw new Error("SLACK_BOT_TOKEN must be a Slack Bot User OAuth Token starting with xoxb-");
+}
+
+if (!pokeApiKey) {
+  throw new Error("POKE_API_KEY is required");
+}
+
+if (!slackSigningSecret) {
+  throw new Error("SLACK_SIGNING_SECRET is required");
 }
 
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -30,6 +47,25 @@ type SlackMessage = MessageEvent & {
   bot_id?: string;
   text?: string;
   subtype?: string;
+};
+
+type SlackEvent = {
+  type?: string;
+  subtype?: string;
+  bot_id?: string;
+  user?: string;
+  channel?: string;
+  channel_type?: string;
+  text?: string;
+  ts?: string;
+  thread_ts?: string;
+};
+
+type SlackEventEnvelope = {
+  type?: string;
+  challenge?: string;
+  event_id?: string;
+  event?: SlackEvent;
 };
 
 type FormattedMessage = {
@@ -105,6 +141,145 @@ function containsKeyword(text: string, keyword: string): boolean {
   return normalizedText.includes(normalizedKeyword)
     || normalizedText.includes(`@${withoutAt}`)
     || normalizedText.includes(`<@${withoutAt}>`);
+}
+
+function isValidSlackSignature(rawBody: Buffer, timestamp: string | undefined, signature: string | undefined): boolean {
+  const signingSecret = slackSigningSecret;
+  if (!signingSecret || !timestamp || !signature) return false;
+
+  const timestampSeconds = Number.parseInt(timestamp, 10);
+  if (!Number.isFinite(timestampSeconds)) return false;
+  if (Math.abs(Math.floor(Date.now() / 1000) - timestampSeconds) > 5 * 60) return false;
+
+  const baseString = `v0:${timestamp}:${rawBody.toString("utf8")}`;
+  const expected = `v0=${createHmac("sha256", signingSecret).update(baseString).digest("hex")}`;
+  const expectedBuffer = Buffer.from(expected, "utf8");
+  const receivedBuffer = Buffer.from(signature, "utf8");
+
+  return expectedBuffer.length === receivedBuffer.length
+    && timingSafeEqual(expectedBuffer, receivedBuffer);
+}
+
+function isRelevantSlackEvent(event: SlackEvent): boolean {
+  if (!event.channel || !event.ts || !event.text || event.bot_id) return false;
+  if (event.type === "app_mention") return true;
+
+  return event.type === "message"
+    && !event.subtype
+    && (!event.channel_type || ["channel", "group", "im", "mpim"].includes(event.channel_type));
+}
+
+function buildPokeMessage(event: SlackEvent): string {
+  const threadTs = event.thread_ts ?? event.ts;
+  return [
+    CIPHER_SYSTEM_PROMPT,
+    "",
+    "A Slack message was received and needs a concise reply.",
+    `Slack channel ID: ${event.channel}`,
+    `Slack thread timestamp: ${threadTs}`,
+    `Slack message: ${event.text}`,
+    "",
+    "Answer the user directly. If the connected Slack MCP server is available, use its send_slack_message tool with the channel ID and thread timestamp above to post your final answer into the same Slack thread. Do not expose private schedule or location details."
+  ].join("\n");
+}
+
+async function sendPokeMessage(event: SlackEvent): Promise<void> {
+  const response = await fetch(pokeApiUrl, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${pokeApiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ message: buildPokeMessage(event) })
+  });
+
+  const responseText = await response.text();
+  let responseBody: { success?: boolean; message?: string } = {};
+  try {
+    responseBody = JSON.parse(responseText) as { success?: boolean; message?: string };
+  } catch {
+    // Keep the original response text for the error below.
+  }
+
+  if (!response.ok || responseBody.success === false) {
+    throw new Error(`Poke API request failed (${response.status}): ${responseBody.message ?? responseText}`);
+  }
+}
+
+async function processSlackEvent(event: SlackEvent): Promise<void> {
+  if (!isRelevantSlackEvent(event)) return;
+
+  const threadTs = event.thread_ts ?? event.ts;
+  if (!event.channel || !threadTs) return;
+
+  try {
+    await sendPokeMessage(event);
+    await slack.chat.postMessage({
+      channel: event.channel,
+      thread_ts: threadTs,
+      text: "cipher received this and is processing it."
+    });
+  } catch (error: unknown) {
+    console.error("Slack event processing failed", error);
+    await slack.chat.postMessage({
+      channel: event.channel,
+      thread_ts: threadTs,
+      text: "cipher is temporarily unavailable. please try again shortly."
+    }).catch((replyError: unknown) => {
+      console.error("Could not post Slack error reply", replyError);
+    });
+  }
+}
+
+const recentSlackEventIds = new Map<string, number>();
+
+function isDuplicateSlackEvent(eventId: string | undefined): boolean {
+  if (!eventId) return false;
+
+  const now = Date.now();
+  for (const [id, seenAt] of recentSlackEventIds) {
+    if (now - seenAt > 10 * 60 * 1000) recentSlackEventIds.delete(id);
+  }
+
+  if (recentSlackEventIds.has(eventId)) return true;
+  recentSlackEventIds.set(eventId, now);
+  return false;
+}
+
+function handleSlackEvents(req: Request, res: Response): void {
+  const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from("");
+  if (!isValidSlackSignature(rawBody, req.header("x-slack-request-timestamp"), req.header("x-slack-signature"))) {
+    res.status(401).send("Invalid Slack signature");
+    return;
+  }
+
+  let payload: SlackEventEnvelope;
+  try {
+    payload = JSON.parse(rawBody.toString("utf8")) as SlackEventEnvelope;
+  } catch {
+    res.status(400).send("Invalid JSON");
+    return;
+  }
+
+  if (payload.type === "url_verification") {
+    if (!payload.challenge) {
+      res.status(400).send("Missing challenge");
+      return;
+    }
+    res.status(200).json({ challenge: payload.challenge });
+    return;
+  }
+
+  if (payload.type !== "event_callback" || isDuplicateSlackEvent(payload.event_id)) {
+    res.sendStatus(200);
+    return;
+  }
+
+  // Acknowledge Slack before doing network work. This prevents retries and keeps the webhook fast.
+  res.sendStatus(200);
+  if (payload.event) {
+    void processSlackEvent(payload.event);
+  }
 }
 
 function toolText(value: unknown): { content: [{ type: "text"; text: string }] } {
@@ -192,6 +367,10 @@ function requireMcpAuth(req: Request, res: Response, next: NextFunction): void {
 }
 
 const app = express();
+
+// Slack signatures are computed over the exact raw request body, so this route must
+// receive express.raw() before the JSON body parser runs.
+app.post("/slack/events", express.raw({ type: "application/json", limit: "1mb" }), handleSlackEvents);
 app.use(express.json({ limit: "1mb" }));
 
 app.get("/health", (_req, res) => {
