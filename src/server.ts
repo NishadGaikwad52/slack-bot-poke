@@ -16,8 +16,18 @@ const pokeApiKey = process.env.POKE_API_KEY;
 const slackSigningSecret = process.env.SLACK_SIGNING_SECRET;
 const pokeApiUrl = "https://poke.com/api/v1/inbound/api-message";
 
-const CIPHER_SYSTEM_PROMPT =
-  "You are Cipher, an AI assistant in this Slack workspace representing Nishad. You are sharp, helpful, concise, and speak in lowercase PRIVACY RULE: Never reveal Nishad's personal calendar events, home location, school details, or private schedule AVAILABILITY: If asked where Nishad is or if he is free, politely explain that he is currently locked into a focus/study block and unavailable, without giving out specifics Answer questions directly and concisely.";
+// Slack user/bot IDs that count as an explicit address to Nishad or Cipher.
+const NISHAD_MENTION_ID = "<@U0CA759D161>";
+const CIPHER_MENTION_ID = "<@U0CASFL67GT>";
+
+const CIPHER_SYSTEM_PROMPT = [
+  "You are Cipher, an AI assistant in this Slack workspace representing Nishad.",
+  "Tone: sharp, helpful, and concise. Speak in lowercase.",
+  "Response rule: only respond when Nishad or Cipher is addressed, either by name or by an @mention. Do not respond to other messages.",
+  "Privacy rule: never reveal Nishad's personal calendar events, home location, school details, or private schedule.",
+  "Availability rule: if asked where Nishad is or whether he is free, politely explain that he is currently locked into a focus/study block and unavailable, without giving out specifics.",
+  "Answer questions directly and concisely."
+].join("\n");
 
 if (!slackToken) {
   throw new Error("SLACK_BOT_TOKEN is required");
@@ -160,13 +170,26 @@ function isValidSlackSignature(rawBody: Buffer, timestamp: string | undefined, s
     && timingSafeEqual(expectedBuffer, receivedBuffer);
 }
 
+// True when the text explicitly addresses Nishad or Cipher, by Slack mention ID or by name (case-insensitive).
+function addressesNishadOrCipher(text: string): boolean {
+  if (text.includes(NISHAD_MENTION_ID) || text.includes(CIPHER_MENTION_ID)) return true;
+  const normalizedText = text.toLocaleLowerCase();
+  return normalizedText.includes("nishad") || normalizedText.includes("cipher");
+}
+
 function isRelevantSlackEvent(event: SlackEvent): boolean {
   if (!event.channel || !event.ts || !event.text || event.bot_id) return false;
-  if (event.type === "app_mention") return true;
 
-  return event.type === "message"
-    && !event.subtype
-    && (!event.channel_type || ["channel", "group", "im", "mpim"].includes(event.channel_type));
+  // An explicit @mention of the app is always addressed to us.
+  if (event.type === "app_mention") return true;
+  if (event.type !== "message" || event.subtype) return false;
+
+  // Direct messages are always processed.
+  if (event.channel_type === "im") return true;
+
+  // Channels, private groups, and group DMs (and anything with an unknown channel type)
+  // are only processed when Nishad or Cipher is explicitly addressed. Everything else is ignored.
+  return addressesNishadOrCipher(event.text);
 }
 
 function buildPokeMessage(event: SlackEvent): string {
