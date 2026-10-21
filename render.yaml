@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: slack-bot-poke
+    runtime: node
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: SLACK_BOT_TOKEN
+        sync: false
+      - key: SLACK_USER_ID
+        sync: false
+      - key: MCP_AUTH_TOKEN
+        sync: false
+      - key: NODE_VERSION
+        value: 20
