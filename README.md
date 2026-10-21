@@ -1,6 +1,6 @@
 # Slack Bot Poke MCP server
 
-Lightweight Node.js/TypeScript MCP server for connecting Poke to Slack. It exposes recent channel history, keyword/mention search, and message posting over MCP's HTTP+SSE transport at `/sse` and `/messages`. The endpoint is suitable for Render and MCP clients that support SSE.
+Lightweight Node.js/TypeScript MCP server for connecting Poke to Slack. It exposes recent channel history, keyword/mention search, and message posting over standard MCP Streamable HTTP at `/mcp`, plus the older HTTP+SSE transport at `/sse` and `/messages` for compatibility.
 
 ## Tools
 
@@ -45,7 +45,7 @@ MCP_AUTH_TOKEN=a-long-random-value
 
 Set `SLACK_USER_ID` to automatically match Slack's encoded `<@U...>` mention form in addition to the supplied keywords. You can find a user's ID from their Slack profile or Slack's member-management UI.
 
-When `MCP_AUTH_TOKEN` is set, send `Authorization: Bearer <value>` to both `/sse` and `/messages`. The `/health` endpoint remains public for Render and uptime checks.
+When `MCP_AUTH_TOKEN` is set, send `Authorization: Bearer <value>` to `/mcp`, `/sse`, and `/messages`. The `/health` endpoint remains public for Render and uptime checks.
 
 ## Slack app setup
 
@@ -91,14 +91,20 @@ This repository includes `render.yaml`. In Render, create a new Web Service from
 Render supplies `PORT`; the server also defaults to port 3000 for local use. After deployment, configure Poke with:
 
 ```text
-https://<your-render-service>.onrender.com/sse
+https://<your-render-service>.onrender.com/mcp
 ```
 
 If `MCP_AUTH_TOKEN` is enabled, configure the same bearer token in Poke's MCP connection settings.
 
 ## MCP connection example
 
-Connect an MCP client to `GET /sse`. The server sends an endpoint event containing a session-specific `/messages?sessionId=...` URL. The client then posts JSON-RPC messages to that URL while keeping the SSE connection open.
+Configure modern MCP clients, including Poke, with the standard endpoint:
+
+```text
+https://<your-render-service>.onrender.com/mcp
+```
+
+The legacy-compatible SSE endpoint remains available if a client specifically asks for it:
 
 ```sh
 curl -N https://<your-render-service>.onrender.com/sse \

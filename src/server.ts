@@ -2,6 +2,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { WebClient, type ConversationsHistoryResponse, type MessageEvent } from "@slack/web-api";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import * as z from "zod/v4";
 
 const port = Number.parseInt(process.env.PORT ?? "3000", 10);
@@ -195,6 +196,34 @@ app.use(express.json({ limit: "1mb" }));
 
 app.get("/health", (_req, res) => {
   res.status(200).json({ ok: true, service: "slack-bot-poke" });
+});
+
+app.post("/mcp", requireMcpAuth, async (req, res) => {
+  const server = createServer();
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+
+  try {
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+  } catch (error: unknown) {
+    console.error("MCP HTTP request failed", error);
+    if (!res.headersSent) {
+      res.status(500).json({
+        jsonrpc: "2.0",
+        error: { code: -32603, message: "Internal MCP server error" },
+        id: null
+      });
+    }
+  } finally {
+    res.on("close", () => {
+      void transport.close();
+      void server.close();
+    });
+  }
+});
+
+app.get("/mcp", requireMcpAuth, (_req, res) => {
+  res.status(405).json({ error: "Use POST /mcp for MCP requests" });
 });
 
 const transports = new Map<string, SSEServerTransport>();
