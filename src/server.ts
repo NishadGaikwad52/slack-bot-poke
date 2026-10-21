@@ -214,11 +214,6 @@ async function processSlackEvent(event: SlackEvent): Promise<void> {
 
   try {
     await sendPokeMessage(event);
-    await slack.chat.postMessage({
-      channel: event.channel,
-      thread_ts: threadTs,
-      text: "cipher received this and is processing it."
-    });
   } catch (error: unknown) {
     console.error("Slack event processing failed", error);
     await slack.chat.postMessage({
