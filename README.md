@@ -150,3 +150,9 @@ curl -N https://<your-render-service>.onrender.com/sse \
 ## Scope and safety notes
 
 The server does not summarize or auto-post on its own; it gives the connected AI agent the tools needed to do that. Keep `send_slack_message` behind `MCP_AUTH_TOKEN`, use a dedicated Slack bot, and only invite it to the project channels that Poke should monitor.
+
+## Cloudflare Workers deployment
+
+The repository includes `src/worker.ts` and `wrangler.jsonc` for Cloudflare Workers. The Worker uses standard MCP Streamable HTTP at `/mcp`, keeps `/health` public, and handles Slack events at `/slack/events`. It does not need a keepalive pinger.
+
+Set `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, and `POKE_API_KEY` as Worker secrets. Set `MCP_AUTH_TOKEN` and `SLACK_USER_ID` when applicable, then deploy with `npm run worker:deploy`.
